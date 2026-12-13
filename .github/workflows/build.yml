@@ -1,26 +1,21 @@
-name: Universal ZIP to APK (Genetik + Sign)
+name: Universal ZIP to APK (Normal)
 
 on:
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: "Tag release GitHub tempat ZIP diupload"
+      zip_url:
+        description: "URL file ZIP (asset di GitHub Release)"
         required: true
         type: string
-      asset_name:
-        description: "Nama file asset ZIP (bisa lebih dari satu, pisahkan dengan koma atau baris baru)"
+      tag:
+        description: "Tag release tempat ZIP diupload"
         required: true
         type: string
       build_type:
-        description: "Auto mendeteksi jenis project"
-        required: true
-        type: choice
-        options:
-          - auto
-          - android
-          - flutter
-          - webview
-        default: auto
+        description: "release / auto / android / flutter / webview (selain 3 terakhir = auto)"
+        required: false
+        type: string
+        default: release
 
 permissions:
   contents: read
@@ -37,14 +32,11 @@ jobs:
         run: |
           set -euo pipefail
 
-          RAW="${{ inputs.asset_name }}"
-
-          # Pisahkan berdasarkan koma dan/atau baris baru, buang spasi kosong
-          ASSETS_JSON="$(printf '%s' "$RAW" \
-            | tr ',' '\n' \
-            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-            | grep -v '^$' \
-            | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          URL="${{ inputs.zip_url }}"
+          URL="${URL%%\?*}"
+          NAME="$(basename "$URL")"
+          NAME="$(python3 -c 'import sys,urllib.parse;print(urllib.parse.unquote(sys.argv[1]))' "$NAME")"
+          ASSETS_JSON="$(jq -c -n --arg n "$NAME" '[$n]')"
 
           echo "Daftar ZIP yang akan dibuild:"
           echo "$ASSETS_JSON"
@@ -124,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          TAG="${{ inputs.release_tag }}"
+          TAG="${{ inputs.tag }}"
           ASSET="${{ matrix.asset }}"
 
           gh release download "$TAG" \
@@ -167,7 +159,7 @@ jobs:
 
           REQUESTED="${{ inputs.build_type }}"
 
-          if [ "$REQUESTED" != "auto" ]; then
+          if [ "$REQUESTED" = "android" ] || [ "$REQUESTED" = "flutter" ] || [ "$REQUESTED" = "webview" ]; then
             echo "type=$REQUESTED" >> "$GITHUB_OUTPUT"
             exit 0
           fi
