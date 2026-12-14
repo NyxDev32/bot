@@ -281,11 +281,39 @@ jobs:
           flutter --version
           flutter pub get
 
+      - name: Cache Gradle
+        if: steps.detect.outputs.type == 'flutter'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/gradle-wrapper.properties', '**/settings.gradle*', '**/build.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Build Flutter APK
         if: steps.detect.outputs.type == 'flutter'
         working-directory: ${{ env.FLUTTER_PROJECT }}
+        shell: bash
         run: |
-          flutter build apk --release
+          set -uo pipefail
+          # Maven Central / Gradle Plugin Portal sering membalas 429 ke runner CI.
+          # Ulangi build dengan jeda bertahap (backoff) sebelum menyerah.
+          for ATTEMPT in 1 2 3 4; do
+            echo "Build attempt $ATTEMPT ..."
+            if flutter build apk --release; then
+              echo "Build berhasil di attempt $ATTEMPT"
+              exit 0
+            fi
+            if [ "$ATTEMPT" -lt 4 ]; then
+              WAIT=$((ATTEMPT * 90))
+              echo "::warning::Build gagal di attempt $ATTEMPT (kemungkinan rate limit 429). Tunggu ${WAIT}s lalu coba lagi."
+              sleep "$WAIT"
+            fi
+          done
+          echo "::error::Build gagal setelah 4 kali percobaan."
+          exit 1
 
       - name: Collect Flutter APK
         if: steps.detect.outputs.type == 'flutter'
