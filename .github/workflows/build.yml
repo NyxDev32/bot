@@ -274,6 +274,92 @@ jobs:
         run: |
           echo "AGP 9 memakai Kotlin bawaan; tidak ada pin Kotlin Gradle Plugin yang dipaksakan."
 
+      - name: Normalisasi kompatibilitas AGP 9 / Kotlin
+        if: steps.detect.outputs.type == 'flutter'
+        shell: python3 {0}
+        run: |
+          # Workflow ini memaksa semua project ke Gradle/AGP 9.x (syarat minimum
+          # Flutter 3.50.3). Banyak template project lama tidak ditulis untuk AGP 9:
+          #   1. `kotlinOptions { jvmTarget = ... }` dianggap error oleh compiler
+          #      script Kotlin saat android.newDsl=true (default AGP 9).
+          #   2. Plugin lama sering dikompilasi dengan compileSdk < 34, sedangkan
+          #      dependency AndroidX terbaru butuh compileSdk >= 34.
+          # Dua hal ini dinormalisasi otomatis di sini, untuk project apa pun,
+          # supaya tidak perlu ditambal manual tiap kali upload project baru.
+          import glob
+          import os
+          import re
+
+          project_dir = os.environ["FLUTTER_PROJECT"]
+
+          def read(path):
+              raw = open(path, "rb").read()
+              had_crlf = b"\r\n" in raw
+              return raw.decode("utf-8"), had_crlf
+
+          def write(path, text, had_crlf):
+              out = text.replace("\n", "\r\n") if had_crlf else text
+              open(path, "wb").write(out.encode("utf-8"))
+
+          def fix_kotlin_options(path):
+              text, had_crlf = read(path)
+              text_n = text.replace("\r\n", "\n")
+              m = re.search(r"\n[ \t]*kotlinOptions\s*\{([^}]*)\}\n", text_n)
+              if not m:
+                  return False
+              jm = re.search(r"VERSION_(\d+)", m.group(1))
+              jvm = jm.group(1) if jm else "11"
+              text_n = text_n[: m.start()] + "\n" + text_n[m.end() :]
+              if "import org.jetbrains.kotlin.gradle.dsl.JvmTarget" not in text_n:
+                  text_n = "import org.jetbrains.kotlin.gradle.dsl.JvmTarget\n\n" + text_n
+              if "compilerOptions {" not in text_n:
+                  block = (
+                      "\nkotlin {\n"
+                      "    compilerOptions {\n"
+                      f"        jvmTarget = JvmTarget.JVM_{jvm}\n"
+                      "    }\n"
+                      "}\n"
+                  )
+                  fm = re.search(r"\nflutter\s*\{", text_n)
+                  if fm:
+                      text_n = text_n[: fm.start()] + block + text_n[fm.start() :]
+                  else:
+                      text_n += block
+              write(path, text_n, had_crlf)
+              print(f"::notice::Normalized kotlinOptions -> compilerOptions in {path} (jvmTarget {jvm})")
+              return True
+
+          def fix_compile_sdk(path):
+              text, had_crlf = read(path)
+              text_n = text.replace("\r\n", "\n")
+              marker = "// === CI: auto compileSdk >=36 normalization ==="
+              if marker in text_n:
+                  return False
+              block = (
+                  f"\n{marker}\n"
+                  "subprojects {\n"
+                  "    afterEvaluate {\n"
+                  "        val ext = extensions.findByName(\"android\")\n"
+                  "            as? com.android.build.api.dsl.CommonExtension<*, *, *, *, *, *>\n"
+                  "        if (ext != null && (ext.compileSdk ?: 0) < 36) {\n"
+                  "            ext.compileSdk = 36\n"
+                  "        }\n"
+                  "    }\n"
+                  "}\n"
+              )
+              text_n += block
+              write(path, text_n, had_crlf)
+              print(f"::notice::Added compileSdk>=36 normalization to {path}")
+              return True
+
+          app_gradle_files = glob.glob(os.path.join(project_dir, "android", "**", "app", "build.gradle.kts"), recursive=True)
+          for f in app_gradle_files:
+              fix_kotlin_options(f)
+
+          root_gradle = os.path.join(project_dir, "android", "build.gradle.kts")
+          if os.path.isfile(root_gradle):
+              fix_compile_sdk(root_gradle)
+
       - name: Flutter dependencies
         if: steps.detect.outputs.type == 'flutter'
         working-directory: ${{ env.FLUTTER_PROJECT }}
